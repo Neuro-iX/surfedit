@@ -1,0 +1,6 @@
+napari[pyqt]>=0.10
+nibabel
+numpy
+scipy
+scikit-image
+imageio

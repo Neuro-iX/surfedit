@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# test outputs and generated data
+synthetic/
+out/
+edits/
+*.edited
+*.edited.gii
+surfedit_log*.json
+surfedit_rerun.sh
+compare_parc.py
+!fs_rerun.py
+
+# subject data: never commit
+*.mgz
+*.nii
+*.nii.gz
+lh.*
+rh.*
+!screenshots/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
