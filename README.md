@@ -35,26 +35,26 @@ Simpler designs were tried and rejected on the real subject: copying the tangent
 
 ## After editing: FreeSurfer re-run script
 
-Edited surfaces make everything FreeSurfer derived from them stale (cortex label, sphere and registration, parcellations, curvature, thickness, ribbon, aparc+aseg, stats). If the subject's `scripts/recon-all.cmd` is found next to `surf/` (or given with `--recon-cmd`), pressing `w` also writes `surfedit_rerun.sh` and `compare_parc.py`. The script:
+Edited surfaces make everything FreeSurfer derived from them stale (cortex label, sphere and registration, parcellations, curvature, thickness, ribbon, aparc+aseg, stats). If the subject's `scripts/recon-all.cmd` is found next to `surf/` (or given with `--recon-cmd`), pressing `w` also writes `surfedit_rerun.sh` and `compare_parc.py`. The script never modifies the original subject. It:
 
-1. backs up `surf/`, `label/`, `stats/` and the surface-derived volumes;
-2. installs the edited surfaces; the edited white also replaces `?h.white.preaparc`, because in FreeSurfer 7 the sphere chain starts from it;
-3. re-runs that subject's own recorded commands from `CortexLabel` onward, for the edited hemisphere, plus the both-hemisphere volume and stats steps. It never re-runs surface placement (`mris_place_surface --white/--pial`, `mris_make_surfaces`): the edited surfaces are final;
-4. compares old and new parcellations vertex by vertex (changed vertices, per-region Dice).
+1. copies the original subject to a new subject folder in `$SUBJECTS_DIR`, by default `<subject>_surfedit` (set `NEW_SUBJ` to choose another name);
+2. installs the edited surfaces in the copy; the edited white also replaces `?h.white.preaparc`, because in FreeSurfer 7 the sphere chain starts from it;
+3. re-runs, in the copy, that subject's own recorded commands from `CortexLabel` onward, for the edited hemisphere, plus the both-hemisphere volume and stats steps. It never re-runs surface placement (`mris_place_surface --white/--pial`, `mris_make_surfaces`): the edited surfaces are final;
+4. compares the original and new parcellations vertex by vertex (changed vertices, per-region Dice), saved in the copy's `stats/`.
 
 ```bash
 export SUBJECTS_DIR=/path/to/subjects     # with FreeSurfer sourced
 DRY_RUN=1 bash edits/surfedit_rerun.sh    # print the commands only
-bash edits/surfedit_rerun.sh
+bash edits/surfedit_rerun.sh              # creates $SUBJECTS_DIR/sub-01_surfedit
 ```
 
-Before running the steps, the script restores a missing `?h.pial → ?h.pial.T1` link for either hemisphere (copying a subject folder often loses symlinks) and checks that both hemispheres' white and pial exist. If a step fails, fix the cause and resume from that step. Reuse the first run's backup, which holds the originals:
+Before running the steps, the script restores a missing `?h.pial → ?h.pial.T1` link in the copy (copying a subject folder often loses symlinks) and checks that both hemispheres' white and pial exist. If a step fails, fix the cause and resume in the existing copy:
 
 ```bash
-BACKUP=$SUBJECTS_DIR/sub-01/surfedit_backup_YYYYMMDD_HHMMSS START_AT="Cortical ribbon mask" bash edits/surfedit_rerun.sh
+START_AT="Cortical ribbon mask" bash edits/surfedit_rerun.sh
 ```
 
-A rerun without `BACKUP` makes a new backup of the already-edited files; the true originals stay in the first one.
+Running again into an existing copy without `START_AT` is refused; remove the copy or set another `NEW_SUBJ` to start over.
 
 Working directories are not recorded in `recon-all.cmd` for most steps; they come from a FreeSurfer 7 table plus the file's own `cd` lines. Generated from a FreeSurfer 7.4.1 `recon-all.cmd` and tested against stubbed commands (`test_rerun.py`); not yet run with real FreeSurfer. `fs_rerun.py` also works from the command line.
 

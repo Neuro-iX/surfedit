@@ -9,17 +9,19 @@ wmparc and all stats. This module reads the subject's own scripts/recon-all.cmd
 (mris_place_surface --white / --pial, mris_make_surfaces), and writes a bash
 script that:
 
-  1. backs up surf/, label/, stats/ and the surface-derived volumes,
-  2. installs the edited surfaces (the edited white also goes to
+  1. copies the original subject to a new subject folder in SUBJECTS_DIR
+     (default <subject>_surfedit); the original is never modified,
+  2. installs the edited surfaces in the copy (the edited white also goes to
      ?h.white.preaparc, because the sphere chain starts from it in FS 7),
-  3. re-runs the kept steps for the edited hemispheres, plus the
+  3. re-runs the kept steps in the copy, for the edited hemispheres, plus the
      both-hemisphere volume and stats steps,
-  4. compares old and new parcellations vertex by vertex (compare_parc.py).
+  4. compares the original and new parcellations vertex by vertex
+     (compare_parc.py).
 
 It restores a missing ?h.pial -> ?h.pial.T1 link for either hemisphere and
 checks that both hemispheres' white and pial exist before running. After a
-failure it can resume from a step, reusing the first run's backup:
-  BACKUP=<first backup folder> START_AT="<step name>" bash surfedit_rerun.sh
+failure it can resume in the existing copy:
+  START_AT="<step name>" bash surfedit_rerun.sh
 
 Steps for a hemisphere that was not edited are skipped. Working directories
 are not recorded in recon-all.cmd for most steps, so they come from a table
@@ -127,7 +129,7 @@ def translate(line, subj_dir, fs_home, subject):
     return line
 
 
-def build_script(cmd_path, edited, edits_dir, subject=None):
+def build_script(cmd_path, edited, edits_dir, subject=None, new_subject=None):
     text = Path(cmd_path).read_text()
     subj_dir, fs_home, ver = detect_paths(text)
     subject = subject or (Path(subj_dir).name if subj_dir else None)
@@ -135,60 +137,68 @@ def build_script(cmd_path, edited, edits_dir, subject=None):
     steps = select_steps(parse_cmd(cmd_path), hemis)
     L = []
     w = L.append
+    new_subject = new_subject or f"{subject}_surfedit"
     w("#!/usr/bin/env bash")
     w("# Re-run FreeSurfer after editing surfaces with surfedit.")
     w(f"# Generated {datetime.now():%Y-%m-%d %H:%M} from {Path(cmd_path).resolve()}")
     w(f"# (FreeSurfer {ver}; recorded subject dir {subj_dir}). Edited hemispheres: {' '.join(hemis)}")
-    w("# Surface placement commands are NOT re-run: the edited surfaces are final.")
-    w("#   DRY_RUN=1 bash surfedit_rerun.sh   only prints the commands")
-    w("#   Resume after a failure (reuses the first run's backup, which holds the originals):")
-    w('#   BACKUP=$SUBJECTS_DIR/SUBJ/surfedit_backup_... START_AT="Cortical ribbon mask" bash surfedit_rerun.sh')
+    w("# The original subject is never modified: it is copied to a new subject folder")
+    w("# (default <subject>_surfedit), the edited surfaces are installed there, and the")
+    w("# derived steps are re-run there. Surface placement is NOT re-run.")
+    w("#   DRY_RUN=1 bash surfedit_rerun.sh            only prints the commands")
+    w('#   NEW_SUBJ=sub-01_edit1 bash surfedit_rerun.sh  choose the new folder name')
+    w('#   START_AT="Cortical ribbon mask" bash surfedit_rerun.sh   resume in an existing copy')
     w("set -euo pipefail")
     w(': "${FREESURFER_HOME:?source FreeSurfer first}"')
     w('SD="${SUBJECTS_DIR:?set SUBJECTS_DIR}"')
-    w(f'SUBJ="${{SUBJ:-{subject}}}"')
-    w('S="$SD/$SUBJ"')
+    w(f'ORIG_SUBJ="${{SUBJ:-{subject}}}"')
+    w(f'NEW_SUBJ="${{NEW_SUBJ:-{new_subject}}}"')
+    w('ORIG="$SD/$ORIG_SUBJ"')
+    w('S="$SD/$NEW_SUBJ"')
+    w('SUBJ="$NEW_SUBJ"          # every command below works on the new copy')
     w(f'EDITS="${{EDITS:-{Path(edits_dir).resolve()}}}"')
     w('HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"')
-    w('RUN=""; [ "${DRY_RUN:-0}" = 1 ] && RUN="echo"')
-    w('[ -d "$S/surf" ] || { echo "no subject at $S" >&2; exit 1; }')
+    w('RUN=""; CD="cd"; if [ "${DRY_RUN:-0}" = 1 ]; then RUN="echo"; CD=":"; fi   # dry run: print only')
+    w('START_AT="${START_AT:-}"')
+    w('[ -d "$ORIG/surf" ] || { echo "no subject at $ORIG" >&2; exit 1; }')
+    w('[ "$ORIG" != "$S" ] || { echo "NEW_SUBJ must differ from the original subject" >&2; exit 1; }')
     w('export SUBJECTS_DIR="$SD"')
     w("")
-    w('START_AT="${START_AT:-}"')
-    w('if [ -n "$START_AT" ] && [ -z "${BACKUP:-}" ]; then')
-    w('  echo "START_AT needs BACKUP= the first run\'s backup folder (it holds the originals)" >&2; exit 1')
-    w("fi")
-    w("")
-    w("# 1. backup (an existing backup is reused, never overwritten)")
-    w('BACKUP="${BACKUP:-$S/surfedit_backup_$(date +%Y%m%d_%H%M%S)}"')
-    w('if [ -d "$BACKUP/surf" ]; then')
-    w('  echo "reusing backup: $BACKUP"')
+    w("# 1. copy the original subject to the new folder (never modify the original)")
+    w('if [ -d "$S" ]; then')
+    w('  if [ -z "$START_AT" ]; then')
+    w("    echo \"$S already exists. Resume with START_AT='<step name>', choose another NEW_SUBJ, or remove it.\" >&2")
+    w("    exit 1")
+    w("  fi")
+    w('  echo "resuming in existing copy: $S"')
     w("else")
-    w('  echo "backup: $BACKUP"')
-    w('  $RUN mkdir -p "$BACKUP/mri"')
-    w('  $RUN cp -a "$S/surf" "$S/label" "$S/stats" "$BACKUP/"')
-    w(f'  for f in {" ".join(VOLUMES)}; do')
-    w('    if [ -e "$S/mri/$f" ]; then $RUN cp -a "$S/mri/$f" "$BACKUP/mri/"; fi')
-    w("  done")
+    w('  echo "copying $ORIG -> $S"')
+    w('  $RUN cp -a "$ORIG" "$S"')
+    w('  $RUN rm -rf "$S"/surfedit_backup_*     # backups made by older versions of this script')
     w("fi")
     w("")
-    w("# 2. install the edited surfaces")
+    w("# 2. install the edited surfaces in the copy")
     for h in hemis:
         e = edited[h]
         wn, pn = Path(e["white"]).name, Path(e["pial"]).name
         pial_target = Path(e["pial_target"]).name
         w(f'$RUN cp "$EDITS/{wn}" "$S/surf/{h}.white"')
         w(f'$RUN cp "$EDITS/{wn}" "$S/surf/{h}.white.preaparc"   # the sphere chain starts here')
+        w(f'$RUN rm -f "$S/surf/{pial_target}"   # replace the file itself, never write through a link')
         w(f'$RUN cp "$EDITS/{pn}" "$S/surf/{pial_target}"')
         if pial_target != f"{h}.pial":
-            w(f'if [ ! -L "$S/surf/{h}.pial" ]; then $RUN cp "$EDITS/{pn}" "$S/surf/{h}.pial"; fi')
+            w(f'if [ ! -L "$S/surf/{h}.pial" ]; then $RUN rm -f "$S/surf/{h}.pial"; '
+              f'$RUN cp "$EDITS/{pn}" "$S/surf/{h}.pial"; fi')
+        else:
+            w(f'if [ -e "$S/surf/{h}.pial.T1" ]; then $RUN rm -f "$S/surf/{h}.pial.T1"; '
+              f'$RUN cp "$EDITS/{pn}" "$S/surf/{h}.pial.T1"; fi')
     w("")
     w("# both hemispheres need ?h.pial (normally a symlink to ?h.pial.T1; copying a")
     w("# subject folder often loses symlinks), and the steps below read these files")
     w("for h in lh rh; do")
     w('  if [ ! -e "$S/surf/$h.pial" ] && [ -e "$S/surf/$h.pial.T1" ]; then')
     w('    echo "restoring missing link $h.pial -> $h.pial.T1"')
-    w('    ( cd "$S/surf" && $RUN ln -s "$h.pial.T1" "$h.pial" )')
+    w('    ( $CD "$S/surf" && $RUN ln -s "$h.pial.T1" "$h.pial" )')
     w("  fi")
     w("done")
     w('if [ "${DRY_RUN:-0}" != 1 ]; then')
@@ -224,18 +234,18 @@ def build_script(cmd_path, edited, edits_dir, subject=None):
             toks = cmd.split()
             if any(re.match(r"^(mri|stats|surf|label)/", t) for t in toks):
                 d = "."                      # paths relative to the subject directory
-            w(f'  ( cd "$S/{d}" && $RUN {cmd} )')
+            w(f'  ( $CD "$S/{d}" && $RUN {cmd} )')
         w("fi")
     w('if [ "$STARTED" = 0 ]; then echo "START_AT step not found: $START_AT" >&2; exit 1; fi')
     w("")
     w("# 4. compare old and new parcellations")
     w('PY="$(command -v fspython || command -v python3 || true)"')
     for h in hemis:
-        w(f'if [ -n "$PY" ] && [ -e "$BACKUP/label/{h}.aparc.annot" ]; then')
-        w(f'  $RUN "$PY" "$HERE/compare_parc.py" "$BACKUP/label/{h}.aparc.annot" "$S/label/{h}.aparc.annot" '
+        w(f'if [ -n "$PY" ] && [ -e "$ORIG/label/{h}.aparc.annot" ]; then')
+        w(f'  $RUN "$PY" "$HERE/compare_parc.py" "$ORIG/label/{h}.aparc.annot" "$S/label/{h}.aparc.annot" '
           f'| tee "$S/stats/{h}.surfedit_parc_change.txt" || true')
         w("fi")
-    w('echo "done. originals are in $BACKUP"')
+    w('echo "done. edited subject: $S (original untouched: $ORIG)"')
     return "\n".join(L) + "\n", steps
 
 
@@ -263,12 +273,12 @@ for k in np.union1d(np.unique(old_l), np.unique(new_l)):
 '''
 
 
-def make_rerun_script(cmd_path, out_dir, edited, subject=None):
+def make_rerun_script(cmd_path, out_dir, edited, subject=None, new_subject=None):
     """edited: {hemi: {"white": path, "pial": path, "pial_target": original pial name}}."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     edits_dir = Path(next(iter(edited.values()))["white"]).parent
-    script, steps = build_script(cmd_path, edited, edits_dir, subject)
+    script, steps = build_script(cmd_path, edited, edits_dir, subject, new_subject)
     p = out / "surfedit_rerun.sh"
     p.write_text(script)
     p.chmod(0o755)
@@ -281,7 +291,9 @@ def main(argv=None):
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("recon_cmd")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--subject", default=None)
+    ap.add_argument("--subject", default=None, help="original subject name (default: from recon-all.cmd)")
+    ap.add_argument("--new-subject", default=None,
+                    help="name of the new subject folder (default: <subject>_surfedit)")
     for h in ("lh", "rh"):
         ap.add_argument(f"--{h}-white")
         ap.add_argument(f"--{h}-pial")
@@ -298,7 +310,7 @@ def main(argv=None):
             edited[h] = {"white": wh, "pial": pi, "pial_target": tgt}
     if not edited:
         ap.error("give --lh-white/--lh-pial and/or --rh-white/--rh-pial")
-    p, steps = make_rerun_script(a.recon_cmd, a.out, edited, a.subject)
+    p, steps = make_rerun_script(a.recon_cmd, a.out, edited, a.subject, a.new_subject)
     print(f"wrote {p} ({len(steps)} steps)")
 
 

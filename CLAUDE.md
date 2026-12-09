@@ -54,11 +54,12 @@ GUI tests send real mouse and key events. Events need short waits (`processEvent
 - **Rejected for partner following:** per-vertex copying of the tangential motion (plain, area-scaled, per-vertex Jacobian, or barycentric correspondence transfer). All folded the white: 110–325 flipped triangles over 20 edits. The white is much smaller than the pial under gyral crowns, and FreeSurfer's pial is folded in places.
 - **Link metrics are relative to baseline.** FreeSurfer's own links tilt a lot: on the test subject, median 19°, p95 46°, and 2.5% of columns already inverted. Outlines shade magenta only where an edit changed the tilt by more than 5° or inverted a column.
 - **Re-run script:**
+  - Never modifies the original subject: copies it to `<subject>_surfedit` (`NEW_SUBJ`), installs the edited surfaces there, and runs everything there (Sylvain's request, replacing an earlier backup-and-modify-in-place design).
   - Keeps the steps from `CortexLabel` on. Never re-runs surface placement (`mris_place_surface --white/--pial`, `mris_make_surfaces`).
   - Copies the edited white to `?h.white.preaparc`, because the FreeSurfer 7 sphere chain starts there.
   - Working directories come from a FreeSurfer 7 table plus the file's `cd` lines.
-  - Restores a missing `?h.pial → ?h.pial.T1` link (copied subject folders lose symlinks; first real run failed on `rh.pial` at the ribbon step). Resume with `BACKUP=<first backup> START_AT="<step>"`; the first backup holds the originals.
-  - First real run (Sylvain, FreeSurfer 7.4.1) got through the lh steps and stopped at the ribbon on the missing `rh.pial` link.
+  - Restores a missing `?h.pial → ?h.pial.T1` link in the copy: copied subject folders lose symlinks, and the first real run (FreeSurfer 7.4.1) stopped at the ribbon step on a missing `rh.pial`.
+  - Resume in an existing copy with `START_AT="<step>"`. Rerunning into an existing copy without it is refused.
 
 ## napari 0.10 specifics
 

@@ -1,5 +1,7 @@
 """Test the generated FreeSurfer re-run script against a fake subject with stub commands.
 
+The script must copy the subject to <subject>_surfedit and work only there.
+
     python test_rerun.py RECON_ALL_CMD
 
 Every FreeSurfer command in the script is replaced by a stub that logs its
@@ -56,7 +58,7 @@ with open({str(log)!r}, "a") as f:
     f.write(json.dumps({{"cmd": name, "cwd": os.getcwd(), "args": args, "bad": bad}}) + "\\n")
 ''')
 stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
-cmds = sorted({m.group(1) for m in re.finditer(r"\$RUN (\S+)", text)} - {"cp", "mkdir", "ln", '"$PY"'})
+cmds = sorted({m.group(1) for m in re.finditer(r"\$RUN (\S+)", text)} - {"cp", "mkdir", "ln", "rm", '"$PY"'})
 for c in cmds:
     os.symlink(stub, BIN / c)
 env = dict(os.environ, SUBJECTS_DIR=str(SD), FREESURFER_HOME=str(FSH),
@@ -66,7 +68,7 @@ print("exit code", r.returncode)
 assert r.returncode == 0, r.stderr[-2000:]
 
 calls = [json.loads(l) for l in log.read_text().splitlines()]
-rel = lambda c: os.path.relpath(c["cwd"], S)
+rel = lambda c: os.path.relpath(c["cwd"], SD / "sub-01_surfedit")
 print(f"stubbed calls: {len(calls)}")
 bad = [c for c in calls if c["bad"]]
 for c in bad[:5]:
@@ -91,40 +93,45 @@ assert not any("rh" in c["args"] for c in calls if c["cmd"] in ("mris_sphere", "
 assert any(c["cmd"] == "mri_surf2volseg" for c in calls) and any(c["cmd"] == "mris_volmask" for c in calls)
 # BA labels: subject name rewritten, fsaverage kept
 ba = [c for c in calls if c["cmd"] == "mri_label2label" and "--srcsubject" in c["args"]][0]["args"]
-assert ba[ba.index("--srcsubject") + 1] == "fsaverage" and ba[ba.index("--trgsubject") + 1] == "sub-01"
+assert ba[ba.index("--srcsubject") + 1] == "fsaverage" and ba[ba.index("--trgsubject") + 1] == "sub-01_surfedit"
 assert (SD / "fsaverage").is_symlink()
-# install and backup
-assert (S / "surf/lh.white").read_text() == "EDITED white"
-assert (S / "surf/lh.white.preaparc").read_text() == "EDITED white"
-assert (S / "surf/lh.pial.T1").read_text() == "EDITED pial"
-assert (S / "surf/lh.pial").is_symlink() and (S / "surf/lh.pial").read_text() == "EDITED pial"
-assert (S / "surf/rh.white").read_text() == "orig rh.white"
-bk = sorted(S.glob("surfedit_backup_*"))
-assert bk and (bk[0] / "surf/lh.white").read_text() == "orig lh.white"
-assert (bk[0] / "mri/aseg.mgz").exists()
-print("  installed: lh.white, lh.white.preaparc, lh.pial.T1 (lh.pial symlink kept); rh untouched; backup made")
-assert (S / "surf/rh.pial").is_symlink() and os.readlink(S / "surf/rh.pial") == "rh.pial.T1"
-print("  missing rh.pial -> rh.pial.T1 link restored")
-# resume from a step, reusing the first backup (no new backup, earlier steps skipped)
+# original untouched; edited surfaces installed in the new subject folder
+N = SD / "sub-01_surfedit"
+assert (S / "surf/lh.white").read_text() == "orig lh.white"
+assert (S / "surf/lh.pial.T1").read_text() == "orig lh.pial.T1"
+assert not (S / "surf/rh.pial").exists(), "the original subject must not be modified"
+assert not list(S.glob("surfedit_backup_*")) and not list(N.glob("surfedit_backup_*"))
+assert (N / "surf/lh.white").read_text() == "EDITED white"
+assert (N / "surf/lh.white.preaparc").read_text() == "EDITED white"
+assert (N / "surf/lh.pial.T1").read_text() == "EDITED pial"
+assert (N / "surf/lh.pial").is_symlink() and (N / "surf/lh.pial").read_text() == "EDITED pial"
+assert (N / "surf/rh.white").read_text() == "orig rh.white"
+assert (N / "mri/aseg.mgz").exists()
+print("  original untouched; copy sub-01_surfedit has lh.white, lh.white.preaparc, lh.pial.T1 "
+      "(lh.pial link kept), rh as original")
+assert (N / "surf/rh.pial").is_symlink() and os.readlink(N / "surf/rh.pial") == "rh.pial.T1"
+print("  missing rh.pial -> rh.pial.T1 link restored in the copy")
+# rerunning into an existing copy is refused unless resuming
+r2 = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+assert r2.returncode != 0 and "already exists" in r2.stderr
+# resume from a step in the existing copy: earlier steps skipped, nothing recopied
+(N / "marker").write_text("keep")
 log.write_text("")
 r3 = subprocess.run(["bash", str(script)], capture_output=True, text=True,
-                    env=dict(env, BACKUP=str(bk[0]), START_AT="Cortical ribbon mask"))
+                    env=dict(env, START_AT="Cortical ribbon mask"))
 assert r3.returncode == 0, r3.stderr[-2000:]
 calls3 = [json.loads(l) for l in log.read_text().splitlines()]
 names3 = [c["cmd"] for c in calls3]
-assert "mris_volmask" in names3 and "mris_sphere" not in names3 and "mris_register" not in names3
-assert names3[0] == "mris_volmask", names3[:3]
-assert sorted(S.glob("surfedit_backup_*")) == bk, "resume must not make a new backup"
-assert "reusing backup" in r3.stdout
-print(f"  resume from 'Cortical ribbon mask': {len(calls3)} calls, first {names3[0]}, backup reused")
-r4 = subprocess.run(["bash", str(script)], capture_output=True, text=True,
-                    env=dict(env, START_AT="Cortical ribbon mask"))
-assert r4.returncode != 0 and "needs BACKUP" in r4.stderr
+assert names3[0] == "mris_volmask" and "mris_sphere" not in names3 and "mris_register" not in names3
+assert (N / "marker").exists() and "resuming" in r3.stdout
+print(f"  rerun into existing copy refused; resume from 'Cortical ribbon mask': {len(calls3)} calls, "
+      f"first {names3[0]}, copy reused")
 r5 = subprocess.run(["bash", str(script)], capture_output=True, text=True,
-                    env=dict(env, BACKUP=str(bk[0]), START_AT="No such step"))
+                    env=dict(env, START_AT="No such step"))
 assert r5.returncode != 0 and "not found" in r5.stderr
-print("  START_AT without BACKUP, and an unknown step, both refused")
-# dry run touches nothing
-r2 = subprocess.run(["bash", str(script)], env=dict(env, DRY_RUN="1"), capture_output=True, text=True)
-assert r2.returncode == 0 and "mris_sphere" in r2.stdout
+print("  unknown START_AT step refused")
+# dry run (into a new name) prints the commands and creates nothing
+r6 = subprocess.run(["bash", str(script)], env=dict(env, DRY_RUN="1", NEW_SUBJ="sub-01_dry"),
+                    capture_output=True, text=True)
+assert r6.returncode == 0 and "mris_sphere" in r6.stdout and not (SD / "sub-01_dry").exists()
 print("ALL RE-RUN SCRIPT TESTS PASSED")
