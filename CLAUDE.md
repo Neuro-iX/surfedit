@@ -57,7 +57,8 @@ GUI tests send real mouse and key events. Events need short waits (`processEvent
   - Keeps the steps from `CortexLabel` on. Never re-runs surface placement (`mris_place_surface --white/--pial`, `mris_make_surfaces`).
   - Copies the edited white to `?h.white.preaparc`, because the FreeSurfer 7 sphere chain starts there.
   - Working directories come from a FreeSurfer 7 table plus the file's `cd` lines.
-  - Tested only against stubs, never with real FreeSurfer yet.
+  - Restores a missing `?h.pial → ?h.pial.T1` link (copied subject folders lose symlinks; first real run failed on `rh.pial` at the ribbon step). Resume with `BACKUP=<first backup> START_AT="<step>"`; the first backup holds the originals.
+  - First real run (Sylvain, FreeSurfer 7.4.1) got through the lh steps and stopped at the ribbon on the missing `rh.pial` link.
 
 ## napari 0.10 specifics
 

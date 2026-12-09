@@ -16,6 +16,11 @@ script that:
      both-hemisphere volume and stats steps,
   4. compares old and new parcellations vertex by vertex (compare_parc.py).
 
+It restores a missing ?h.pial -> ?h.pial.T1 link for either hemisphere and
+checks that both hemispheres' white and pial exist before running. After a
+failure it can resume from a step, reusing the first run's backup:
+  BACKUP=<first backup folder> START_AT="<step name>" bash surfedit_rerun.sh
+
 Steps for a hemisphere that was not edited are skipped. Working directories
 are not recorded in recon-all.cmd for most steps, so they come from a table
 (FreeSurfer 7 conventions) plus the explicit "cd" lines in the file.
@@ -136,6 +141,8 @@ def build_script(cmd_path, edited, edits_dir, subject=None):
     w(f"# (FreeSurfer {ver}; recorded subject dir {subj_dir}). Edited hemispheres: {' '.join(hemis)}")
     w("# Surface placement commands are NOT re-run: the edited surfaces are final.")
     w("#   DRY_RUN=1 bash surfedit_rerun.sh   only prints the commands")
+    w("#   Resume after a failure (reuses the first run's backup, which holds the originals):")
+    w('#   BACKUP=$SUBJECTS_DIR/SUBJ/surfedit_backup_... START_AT="Cortical ribbon mask" bash surfedit_rerun.sh')
     w("set -euo pipefail")
     w(': "${FREESURFER_HOME:?source FreeSurfer first}"')
     w('SD="${SUBJECTS_DIR:?set SUBJECTS_DIR}"')
@@ -147,14 +154,23 @@ def build_script(cmd_path, edited, edits_dir, subject=None):
     w('[ -d "$S/surf" ] || { echo "no subject at $S" >&2; exit 1; }')
     w('export SUBJECTS_DIR="$SD"')
     w("")
-    w("# 1. backup")
-    w('BACKUP="$S/surfedit_backup_$(date +%Y%m%d_%H%M%S)"')
-    w('echo "backup: $BACKUP"')
-    w('$RUN mkdir -p "$BACKUP/mri"')
-    w('$RUN cp -a "$S/surf" "$S/label" "$S/stats" "$BACKUP/"')
-    w(f'for f in {" ".join(VOLUMES)}; do')
-    w('  if [ -e "$S/mri/$f" ]; then $RUN cp -a "$S/mri/$f" "$BACKUP/mri/"; fi')
-    w("done")
+    w('START_AT="${START_AT:-}"')
+    w('if [ -n "$START_AT" ] && [ -z "${BACKUP:-}" ]; then')
+    w('  echo "START_AT needs BACKUP= the first run\'s backup folder (it holds the originals)" >&2; exit 1')
+    w("fi")
+    w("")
+    w("# 1. backup (an existing backup is reused, never overwritten)")
+    w('BACKUP="${BACKUP:-$S/surfedit_backup_$(date +%Y%m%d_%H%M%S)}"')
+    w('if [ -d "$BACKUP/surf" ]; then')
+    w('  echo "reusing backup: $BACKUP"')
+    w("else")
+    w('  echo "backup: $BACKUP"')
+    w('  $RUN mkdir -p "$BACKUP/mri"')
+    w('  $RUN cp -a "$S/surf" "$S/label" "$S/stats" "$BACKUP/"')
+    w(f'  for f in {" ".join(VOLUMES)}; do')
+    w('    if [ -e "$S/mri/$f" ]; then $RUN cp -a "$S/mri/$f" "$BACKUP/mri/"; fi')
+    w("  done")
+    w("fi")
     w("")
     w("# 2. install the edited surfaces")
     for h in hemis:
@@ -167,10 +183,29 @@ def build_script(cmd_path, edited, edits_dir, subject=None):
         if pial_target != f"{h}.pial":
             w(f'if [ ! -L "$S/surf/{h}.pial" ]; then $RUN cp "$EDITS/{pn}" "$S/surf/{h}.pial"; fi')
     w("")
+    w("# both hemispheres need ?h.pial (normally a symlink to ?h.pial.T1; copying a")
+    w("# subject folder often loses symlinks), and the steps below read these files")
+    w("for h in lh rh; do")
+    w('  if [ ! -e "$S/surf/$h.pial" ] && [ -e "$S/surf/$h.pial.T1" ]; then')
+    w('    echo "restoring missing link $h.pial -> $h.pial.T1"')
+    w('    ( cd "$S/surf" && $RUN ln -s "$h.pial.T1" "$h.pial" )')
+    w("  fi")
+    w("done")
+    w('if [ "${DRY_RUN:-0}" != 1 ]; then')
+    w("  missing=0")
+    w("  for f in lh.white lh.pial rh.white rh.pial; do")
+    w('    [ -e "$S/surf/$f" ] || { echo "missing: $S/surf/$f" >&2; missing=1; }')
+    w("  done")
+    w('  [ "$missing" = 0 ] || exit 1')
+    w("fi")
+    w("")
     w("# 3. re-run the derived steps (commands from recon-all.cmd)")
+    w('STARTED=1; [ -n "$START_AT" ] && STARTED=0')
+    w('step() { if [ "$STARTED" = 0 ] && [ "$1" = "$START_AT" ]; then STARTED=1; fi; '
+      '[ "$STARTED" = 1 ] && echo "#@# $1"; [ "$STARTED" = 1 ]; }')
     for s in steps:
         cwd = default_cwd(s["base"])
-        w(f'echo "#@# {s["name"]}"')
+        w(f'if step "{s["name"]}"; then')
         for line in s["lines"]:
             if line.startswith("INFO:") or "log file is" in line:
                 continue
@@ -179,17 +214,19 @@ def build_script(cmd_path, edited, edits_dir, subject=None):
                 cwd = tgt.replace("$S/", "").replace("$S", ".")
                 continue
             if line.startswith("cd ") and "ln -s" in line and "fsaverage" in line:
-                w('[ -e "$SD/fsaverage" ] || $RUN ln -s "$FREESURFER_HOME/subjects/fsaverage" "$SD/fsaverage"')
+                w('  [ -e "$SD/fsaverage" ] || $RUN ln -s "$FREESURFER_HOME/subjects/fsaverage" "$SD/fsaverage"')
                 continue
             if PLACEMENT.search(line):
-                w(f"# skipped (surface placement): {translate(line, subj_dir, fs_home, subject)}")
+                w(f"  # skipped (surface placement): {translate(line, subj_dir, fs_home, subject)}")
                 continue
             cmd = translate(line, subj_dir, fs_home, subject)
             d = cwd
             toks = cmd.split()
             if any(re.match(r"^(mri|stats|surf|label)/", t) for t in toks):
                 d = "."                      # paths relative to the subject directory
-            w(f'( cd "$S/{d}" && $RUN {cmd} )')
+            w(f'  ( cd "$S/{d}" && $RUN {cmd} )')
+        w("fi")
+    w('if [ "$STARTED" = 0 ]; then echo "START_AT step not found: $START_AT" >&2; exit 1; fi')
     w("")
     w("# 4. compare old and new parcellations")
     w('PY="$(command -v fspython || command -v python3 || true)"')

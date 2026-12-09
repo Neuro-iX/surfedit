@@ -30,7 +30,7 @@ EDITS.mkdir()
 for f in ("lh.white", "lh.white.preaparc", "lh.pial.T1", "rh.white", "rh.pial.T1"):
     (S / "surf" / f).write_text("orig " + f)
 os.symlink("lh.pial.T1", S / "surf" / "lh.pial")
-os.symlink("rh.pial.T1", S / "surf" / "rh.pial")
+# no rh.pial: copying a subject folder often loses the ?h.pial -> ?h.pial.T1 link
 for f in ("aseg.mgz", "aparc+aseg.mgz", "ribbon.mgz"):
     (S / "mri" / f).write_text("orig")
 (S / "label" / "lh.aparc.annot").write_text("orig")
@@ -103,6 +103,27 @@ bk = sorted(S.glob("surfedit_backup_*"))
 assert bk and (bk[0] / "surf/lh.white").read_text() == "orig lh.white"
 assert (bk[0] / "mri/aseg.mgz").exists()
 print("  installed: lh.white, lh.white.preaparc, lh.pial.T1 (lh.pial symlink kept); rh untouched; backup made")
+assert (S / "surf/rh.pial").is_symlink() and os.readlink(S / "surf/rh.pial") == "rh.pial.T1"
+print("  missing rh.pial -> rh.pial.T1 link restored")
+# resume from a step, reusing the first backup (no new backup, earlier steps skipped)
+log.write_text("")
+r3 = subprocess.run(["bash", str(script)], capture_output=True, text=True,
+                    env=dict(env, BACKUP=str(bk[0]), START_AT="Cortical ribbon mask"))
+assert r3.returncode == 0, r3.stderr[-2000:]
+calls3 = [json.loads(l) for l in log.read_text().splitlines()]
+names3 = [c["cmd"] for c in calls3]
+assert "mris_volmask" in names3 and "mris_sphere" not in names3 and "mris_register" not in names3
+assert names3[0] == "mris_volmask", names3[:3]
+assert sorted(S.glob("surfedit_backup_*")) == bk, "resume must not make a new backup"
+assert "reusing backup" in r3.stdout
+print(f"  resume from 'Cortical ribbon mask': {len(calls3)} calls, first {names3[0]}, backup reused")
+r4 = subprocess.run(["bash", str(script)], capture_output=True, text=True,
+                    env=dict(env, START_AT="Cortical ribbon mask"))
+assert r4.returncode != 0 and "needs BACKUP" in r4.stderr
+r5 = subprocess.run(["bash", str(script)], capture_output=True, text=True,
+                    env=dict(env, BACKUP=str(bk[0]), START_AT="No such step"))
+assert r5.returncode != 0 and "not found" in r5.stderr
+print("  START_AT without BACKUP, and an unknown step, both refused")
 # dry run touches nothing
 r2 = subprocess.run(["bash", str(script)], env=dict(env, DRY_RUN="1"), capture_output=True, text=True)
 assert r2.returncode == 0 and "mris_sphere" in r2.stdout

@@ -48,6 +48,14 @@ DRY_RUN=1 bash edits/surfedit_rerun.sh    # print the commands only
 bash edits/surfedit_rerun.sh
 ```
 
+Before running the steps, the script restores a missing `?h.pial → ?h.pial.T1` link for either hemisphere (copying a subject folder often loses symlinks) and checks that both hemispheres' white and pial exist. If a step fails, fix the cause and resume from that step. Reuse the first run's backup, which holds the originals:
+
+```bash
+BACKUP=$SUBJECTS_DIR/sub-01/surfedit_backup_YYYYMMDD_HHMMSS START_AT="Cortical ribbon mask" bash edits/surfedit_rerun.sh
+```
+
+A rerun without `BACKUP` makes a new backup of the already-edited files; the true originals stay in the first one.
+
 Working directories are not recorded in `recon-all.cmd` for most steps; they come from a FreeSurfer 7 table plus the file's own `cd` lines. Generated from a FreeSurfer 7.4.1 `recon-all.cmd` and tested against stubbed commands (`test_rerun.py`); not yet run with real FreeSurfer. `fs_rerun.py` also works from the command line.
 
 ## Install and run
