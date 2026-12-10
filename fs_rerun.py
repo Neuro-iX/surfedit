@@ -234,6 +234,13 @@ def build_script(cmd_path, edited, edits_dir, subject=None, new_subject=None):
             toks = cmd.split()
             if any(re.match(r"^(mri|stats|surf|label)/", t) for t in toks):
                 d = "."                      # paths relative to the subject directory
+            m = re.search(r"\bmris_label2annot\b", cmd)
+            if m:
+                # mris_label2annot refuses to overwrite; the copy holds the old annot
+                a = re.search(r"--a\s+(\S+)", cmd)
+                hm = re.search(r"--hemi\s+(\S+)", cmd)
+                if a and hm:
+                    w(f'  $RUN rm -f "$S/label/{hm.group(1)}.{a.group(1)}.annot"')
             w(f'  ( $CD "$S/{d}" && $RUN {cmd} )')
         w("fi")
     w('if [ "$STARTED" = 0 ]; then echo "START_AT step not found: $START_AT" >&2; exit 1; fi')

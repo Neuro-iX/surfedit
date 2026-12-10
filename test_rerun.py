@@ -36,6 +36,7 @@ os.symlink("lh.pial.T1", S / "surf" / "lh.pial")
 for f in ("aseg.mgz", "aparc+aseg.mgz", "ribbon.mgz"):
     (S / "mri" / f).write_text("orig")
 (S / "label" / "lh.aparc.annot").write_text("orig")
+(S / "label" / "lh.mpm.vpnl.annot").write_text("orig")   # mris_label2annot refuses to overwrite it
 (EDITS / "lh.white.edited").write_text("EDITED white")
 (EDITS / "lh.pial.T1.edited").write_text("EDITED pial")
 
@@ -56,6 +57,12 @@ bad = [a for a in args if "/" in a and not a.startswith("-")
        and not os.path.isdir(os.path.dirname(os.path.abspath(a.split("#")[0])) or ".")]
 with open({str(log)!r}, "a") as f:
     f.write(json.dumps({{"cmd": name, "cwd": os.getcwd(), "args": args, "bad": bad}}) + "\\n")
+if name == "mris_label2annot":           # like FreeSurfer: refuse an existing output
+    out = os.path.join(os.environ["SUBJECTS_DIR"], args[args.index("--s") + 1], "label",
+                       args[args.index("--hemi") + 1] + "." + args[args.index("--a") + 1] + ".annot")
+    if os.path.exists(out):
+        sys.exit("ERROR: " + out + " already exists")
+    open(out, "w").write("new")
 ''')
 stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
 cmds = sorted({m.group(1) for m in re.finditer(r"\$RUN (\S+)", text)} - {"cp", "mkdir", "ln", "rm", '"$PY"'})
@@ -107,6 +114,9 @@ assert (N / "surf/lh.pial.T1").read_text() == "EDITED pial"
 assert (N / "surf/lh.pial").is_symlink() and (N / "surf/lh.pial").read_text() == "EDITED pial"
 assert (N / "surf/rh.white").read_text() == "orig rh.white"
 assert (N / "mri/aseg.mgz").exists()
+assert (N / "label/lh.mpm.vpnl.annot").read_text() == "new"
+assert (S / "label/lh.mpm.vpnl.annot").read_text() == "orig"
+print("  existing annots in the copy are replaced (mris_label2annot does not overwrite)")
 print("  original untouched; copy sub-01_surfedit has lh.white, lh.white.preaparc, lh.pial.T1 "
       "(lh.pial link kept), rh as original")
 assert (N / "surf/rh.pial").is_symlink() and os.readlink(N / "surf/rh.pial") == "rh.pial.T1"
